@@ -465,6 +465,9 @@ table.lib th.num { text-align: right; }
   .job-duration:not(:empty):has(+ .finished:not(:empty))::after { content: " ·"; }
   .job-log { grid-column: 2; grid-row: 3; height: 36px; }
 }
+footer.wrap { padding-bottom: 24px; text-align: center; }
+footer a { color: var(--faint); font-size: 12px; }
+footer a:hover, footer a:focus-visible { color: var(--accent); text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -601,6 +604,9 @@ table.lib th.num { text-align: right; }
     <ul id="histList" aria-label="Recent jobs"></ul>
   </section>
 </main>
+<footer class="wrap">
+  <a href="https://ko-fi.com/birdtruther" target="_blank" rel="noopener noreferrer">Support BirdTruther on Ko-fi</a>
+</footer>
 
 <dialog id="settingsDlg" aria-labelledby="settingsTitle">
   <form id="settingsForm" novalidate>

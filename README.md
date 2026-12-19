@@ -151,39 +151,49 @@ Stopping, pausing, a crash or a full disk never replaces a good file with a brok
 
 ## Remote workers (borrow another machine's GPU)
 
-Got files your server can't handle — like AV1 on a GPU with no AV1
-decoder — or just want a faster machine to help? Run the worker script on
-any PC (Windows included) and it will pull encode jobs from the
-dashboard, run them with its own hardware, and hand the results back.
-The server verifies every result and swaps it into the library itself;
-the worker never touches your files.
+A spare PC can encode queued files using its own GPU or CPU. The worker
+downloads a copy, runs the server's ffmpeg command and uploads the result.
+The server checks the result before replacing the original. You don't need
+to share a library drive. Use a trusted LAN only. Workers have no separate login.
 
-```bash
-# on the other machine: needs Python 3.9+ (ffmpeg auto-downloads if missing)
-python worker/worker.py        # asks for the server IP + port once, then polls
-```
+### Set up the Windows desktop worker
 
-The worker **only takes jobs you queue in the dashboard** — never
-anything on its own. Queue titles like normal (⏸ Pause the queue first
-if you want to build a batch, then ▶ Start): if a worker is connected
-and idle it encodes the queued jobs, otherwise the server encodes
-locally like it always has. The queue shows which titles are on which
-worker and their progress.
+1. On the Windows PC, open your Reencode dashboard in a browser to check
+   the connection. For a dashboard at `http://media-server:8686`, the server
+   address is `media-server` and the port is `8686`.
+2. Install [Python 3.9 or newer](https://www.python.org/downloads/windows/)
+   with **Add python.exe to PATH** enabled. Install the
+   [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+   if it's missing.
+3. On [GitHub](https://github.com/BirdTruther/reencode), choose **Code → Download ZIP**.
+   In File Explorer, right-click the ZIP and choose **Extract All**. Copy the
+   entire `worker` folder to a writable location such as `C:\Reencode\worker`.
+   Stop any terminal worker using the same name with **Ctrl+C**.
+4. Double-click **Start Worker.cmd** in that folder. Keep the PC online for
+   setup. The launcher installs pywebview in a private Python environment,
+   and the worker downloads ffmpeg if needed.
+5. In **Connect a worker**, enter **Server address** (hostname or IP only),
+   **Port** (default `8686`) and a unique **Worker name** such as `Studio-PC`.
+   Click **Connect**. The app reuses `worker_config.json` on later launches.
+6. Keep the app open. In the web dashboard, open **Workers**, find your PC
+   and set **Workers on this PC** to the number of files to encode at once
+   (1–8). Queue a title from **Library** and follow progress on **Dashboard**.
 
-How it works: the worker advertises what it can do (`nvenc`, `cuda`,
-`av1d`, ...), the dashboard hands it the next queued file plus the
-exact ffmpeg command to run (built from the same code as local encodes,
-so quality and filters match), and the worker streams the source down,
-encodes, and uploads the result. Heartbeats cover the whole job and
-report encode percent; Ctrl+C hands the job straight back to the queue
-without counting a failure — kill it any time to go game. A "Remote
-workers" card on the dashboard shows who's connected and what they're
-doing.
+### Run more files on one PC
 
-Notes: LAN only with no worker login (same trust model as the dashboard
-itself), one job at a time per worker, queue order. A file a worker
-fails 3 times is parked for workers but the server will still try it
-locally.
+Start with one and try two if the PC has spare capacity. The app starts
+extra workers such as `Studio-PC #2` automatically. They share GPU, CPU,
+network bandwidth and temporary storage. Lowering the count lets busy
+workers finish first. Restarting the app or dashboard resets the count to one.
+
+**Pause pickups** lets current files finish and pauses new work on this PC.
+**Stop** requests that active jobs return to the queue. For files that failed
+three times and are still queued, fix the cause first, then use
+**Workers → Retry All Failed**.
+
+For a terminal worker, run `python worker/worker.py` from the repository
+root and follow the prompts. **Ctrl+C** returns the job to the queue.
+The per-PC control requires the desktop app. See the [worker guide](worker/README.md).
 
 ## Other ways to run it
 
@@ -250,6 +260,11 @@ Clone the repo and replace the `image:` line in `docker-compose.yml` with `build
 **A file keeps being skipped even though you changed quality.** Files that once didn't save space are skipped, but that skip is tied to the encoder, quality and target you used at the time — changing any of those retries the file. To retry without changing anything, use **Clear "no savings" list** in Settings, or `./reencode.sh --clear-no-savings`.
 
 **NVIDIA with Docker.** Install the NVIDIA Container Toolkit, use the commented `deploy:` section in `docker-compose.yml` instead of `/dev/dri`, and pick **NVENC** as the encoder in Settings.
+
+## Support
+
+If Reencode helps you save space, you can [support BirdTruther on Ko-fi](https://ko-fi.com/birdtruther).
+Every feature is free to use.
 
 ## License
 
