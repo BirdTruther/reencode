@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -734,7 +734,7 @@ class WorkerDisplayBase(unittest.TestCase):
         self.app._save_worker_jobs(self.jobs)
 
     def queue(self, title):
-        self.app.jobs.enqueue(Path("/media/TV") / title)
+        self.app.jobs.enqueue(PurePosixPath("/media/TV") / title)
 
     def merged(self, *titles):
         state = {"queue": [{"path": f"/media/TV/{t}", "name": t, "dry_run": False}
@@ -918,7 +918,7 @@ const ctx = vm.createContext({
 vm.runInContext(script, ctx);
 setTimeout(() => {
   const out = {};
-  for (const id of ["#nowCard", "#queueList", "#workerList", "#workerFails", "#workerCount", "#banners"])
+  for (const id of ["#nowCard", "#queueList", "#workerList", "#workerFails", "#workerCount", "#banners", "#libBody"])
     out[id] = els[id] ? els[id].innerHTML : "";
   process.stdout.write(JSON.stringify(out));
 }, 50);
@@ -932,8 +932,8 @@ class DashboardRenderTest(WorkerDisplayBase):
     def render(self, *titles, current=None):
         jobs = self.merged(*titles)
         jobs.update(current=current, history=[], paused=False)
-        for q in jobs["queue"]:
-            q.update(id=q["name"], library="/media/TV")
+        for index, q in enumerate(jobs["queue"]):
+            q.update(id=f"job{index}", library="/media/TV")
         state = {
             "config": {"libraries": ["/media/TV"], "library_profiles": ["tv"],
                        "profiles": {"tv": {"height": 720}, "movies": {"height": 720}},
@@ -950,7 +950,7 @@ class DashboardRenderTest(WorkerDisplayBase):
         payload = {"html": (ROOT / "web" / "index.html").read_text(encoding="utf-8"),
                    "state": state, "status": self.app.worker_status()}
         r = subprocess.run(["node", "-e", RENDER_HARNESS], input=json.dumps(payload),
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
@@ -970,13 +970,27 @@ class DashboardRenderTest(WorkerDisplayBase):
         self.add("gaming", "Archer", "e1.mkv", lease_left=-1)  # dead, not encoding
         self.assertIn("Nothing encoding", self.render()["#nowCard"])
 
-    def test_queue_row_shows_every_worker(self):
+    def test_empty_panels_are_explicit(self):
+        out = self.render()
+        self.assertIn("Browse library", out["#nowCard"])
+        self.assertIn("No workers", out["#workerList"])
+
+    def test_library_distinguishes_remote_work_from_waiting(self):
+        self.queue("Other")
+        self.assertIn("Queued", self.render("Other")["#libBody"])
+        self.add("desktop", "Other", "e1.mkv", progress=10)
+        self.assertIn("Encoding", self.render("Other")["#libBody"])
+
+    def test_remote_title_only_appears_in_active_with_queue_controls(self):
         self.add("gaming", "Archer", "e1.mkv", progress=12.0)
         self.add("desktop 2", "Archer", "e2.mkv", progress=68.0)
         self.queue("Archer")
-        row = self.render("Archer")["#queueList"]
-        for text in ("gaming 12%", "desktop 2 68%", "e1.mkv", "e2.mkv"):
-            self.assertIn(text, row)
+        out = self.render("Archer", "Waiting")
+        self.assertNotIn("Archer", out["#queueList"])
+        self.assertIn("Waiting", out["#queueList"])
+        for text in ("gaming", "12%", "desktop 2", "68%", "Priority #1", "moveJob", "cancelJob"):
+            self.assertIn(text, out["#nowCard"])
+        self.assertEqual(out["#nowCard"].count("<h3>Archer</h3>"), 1)
 
     def test_workers_section_and_failures(self):
         self.queue("Q")
@@ -1009,7 +1023,7 @@ class DashboardRenderTest(WorkerDisplayBase):
         self.queue("Q")
         self.add(evil, "Q", evil, progress=5.0)
         self.add(evil, "Q", "bad.mkv", status="failed", error=evil)
-        out = self.render("Q")
+        out = self.render("Q", evil)
         for key in ("#nowCard", "#queueList", "#workerList", "#workerFails"):
             self.assertNotIn("<img", out[key], key)
             self.assertIn("&lt;img", out[key], key)
