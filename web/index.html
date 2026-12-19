@@ -326,6 +326,12 @@ article.encode, .wk { padding: 20px 22px; background: var(--panel); border: 1px 
 /* Workers */
 #workerCard .section-heading { flex-wrap: wrap; }
 #workerCount { font-size: 13px; margin-left: auto; }
+#desktops:empty { display: none; }
+#desktops { margin-bottom: 18px; }
+.desktop-count { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.desktop-count strong { overflow-wrap: anywhere; }
+.desktop-count label { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.desktop-count select { color: var(--text); }
 #workerList { display: grid; gap: 10px; }
 .wk { display: grid; gap: 12px; overflow-wrap: anywhere; }
 .wk-top, .wk-info, .wk-progress { display: flex; align-items: center; gap: 10px; }
@@ -402,6 +408,7 @@ table.lib th.num { text-align: right; }
   .files .num { margin-left: auto; }
 }
 @media (max-width: 760px) {
+  .desktop-count label { width: 100%; justify-content: space-between; }
   #workerCount, .wk-top .wk-meta { margin-left: 0; width: 100%; }
   #workerJobs li, #workerFails li { grid-template-columns: minmax(0,1fr) auto; gap: 6px 12px; }
   #workerJobs li > :first-child, #workerFails li > div { grid-column: 1 / -1; }
@@ -501,6 +508,7 @@ table.lib th.num { text-align: right; }
   <div data-page="workers" hidden>
     <section id="workerCard">
       <div class="section-heading"><h2>Workers</h2><span class="muted" id="workerCount"></span></div>
+      <div id="desktops"></div>
       <div id="workerList"><div class="empty-state">Loading workers…</div></div>
       <details id="workerFailWrap" hidden>
         <summary>Failed jobs</summary>
@@ -809,6 +817,7 @@ async function refresh() {
     update("/api/worker/status", renderWorkers, () => {
       W = null;
       if (S) renderBanners();
+      renderDesktops([]);
       $("#workerCount").textContent = "";
       $("#workerList").innerHTML = '<div class="empty-state">Worker status unavailable. Retrying…</div>';
       $("#workerFailWrap").hidden = $("#workerRecentWrap").hidden = true;
@@ -832,9 +841,41 @@ const FAIL_OUTCOME = {
 };
 const secsAgo = s => s < 5 ? "just now" : dur(s) + " ago";
 
+// Preserve the selector across progress polls, including while its menu is open.
+let desktopKey = "";
+function renderDesktops(desktops, maxWorkers) {
+  const key = JSON.stringify([desktops, maxWorkers]);
+  if (key === desktopKey) return;
+  desktopKey = key;
+  $("#desktops").innerHTML = desktops.map(pc => {
+    const state = pc.paused ? "Pickups paused" : pc.running > pc.target ? "Finishing current jobs"
+      : pc.running < pc.target ? "Starting workers…" : "Connected";
+    const options = Array.from({length: maxWorkers}, (_, i) =>
+      `<option ${pc.target === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("");
+    return `<div class="desktop-count">
+      <strong>${esc(pc.name)}</strong><span class="wk-meta">${state} · ${pc.running} running</span>
+      <label class="muted">Workers on this PC
+        <select class="plain" data-desktop="${esc(pc.id)}" aria-label="Worker count for ${esc(pc.name)}">${options}</select>
+      </label>
+    </div>`;
+  }).join("");
+}
+$("#desktops").addEventListener("change", async e => {
+  const select = e.target;
+  if (!select.dataset.desktop) return;
+  select.disabled = true;
+  try {
+    await api("/api/desktops/count", {id: select.dataset.desktop, count: Number(select.value)});
+    toast("Worker count updated. Active files will finish.");
+  } catch (err) { toast(err.message, true); }
+  desktopKey = "";
+  await refresh();
+});
+
 function renderWorkers(w) {
   if (!Array.isArray(w.workers)) throw new Error("Missing worker data");
   W = w;
+  renderDesktops(w.desktops || [], w.max_workers);
   if (S) renderBanners();
   $("#workerCount").innerHTML =
     esc(`${plural(w.pending, "file")} waiting · ${w.claimed} encoding · ${w.done} done`) +

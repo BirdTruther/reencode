@@ -12,7 +12,28 @@ server encodes locally if no worker is around).
 **Safe to stop any time** (Ctrl+C): the job is handed straight back to
 the queue -- not counted as a failure. Handy on a gaming rig.
 
-## Setup (Windows)
+## Desktop app (Windows)
+
+1. Install Python 3.9+ and Microsoft Edge WebView2 Runtime. Copy the entire
+   worker folder to a writable location. Stop any older terminal worker
+   using the same name before switching.
+2. Double-click **Start Worker.cmd**. On first launch it installs pywebview
+   in a private .venv. The app reuses worker_config.json in this folder or
+   asks for the server, port and a unique PC name. Use a trusted LAN server.
+3. The app starts with one worker. On the dashboard's **Workers** tab,
+   change **Workers on this PC** to run 1–8 concurrent files. Start small,
+   as these share GPU, CPU, network and temporary storage. Each extra worker
+   gets a name like gaming #2. Reserve those names for the app.
+4. Reducing the count lets extra workers finish their current files. Pause
+   pickups applies only to this PC. Stop or close requests release of active
+   jobs and waits for cleanup. Blocked network operations and uploads under
+   verification can delay shutdown.
+
+Counts are for this connection only. Restarting the app or dashboard resets
+the target to one. Older dashboards still support a single worker. The
+desktop control appears only for connected desktop apps on an updated server.
+
+## Terminal setup (Windows)
 
 1. Install Python 3.9+ from python.org (tick "Add python.exe to PATH").
 2. Copy this `worker` folder somewhere (e.g. `C:\reencode-worker`).

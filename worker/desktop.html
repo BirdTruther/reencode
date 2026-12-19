@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reencode Worker</title>
+<style>
+:root{color-scheme:dark;--bg:#090a0e;--panel:#11141b;--edge:#242936;--text:#f2f5fc;--muted:#9ba6ba;--blue:#69a9ff;--green:#52dfae;--red:#ff909b}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header,footer,.line,.brand,.actions,.metric,.details,.steps,button{display:flex;align-items:center}
+header,footer,.line{justify-content:space-between;gap:14px}
+header{padding:18px 28px;border-bottom:1px solid var(--edge)}
+.brand{font-weight:650;font-size:19px;letter-spacing:-.6px;gap:10px}
+.logo{background:#2378ff;border-radius:9px;padding:6px;width:32px;height:32px;color:white}
+.brand span{font-weight:450;font-size:15px;letter-spacing:0;color:var(--muted);border-left:1px solid #333a48;padding-left:12px;margin-left:3px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid #303644;border-radius:8px;background:#171b24;gap:8px;justify-content:center;padding:9px 14px;font-weight:550;font-size:13px;white-space:nowrap}
+button:hover{background:#242b3a}
+button:disabled{opacity:.5;cursor:default}
+button svg{width:16px;height:16px}
+button.primary{background:#1769e9;border-color:#287aff;color:white}
+button.primary:hover{background:#297dff}
+#dashboard{color:#bdc8dc;padding:6px 0;background:none;border:0}
+#dashboard:hover{color:white}
+main{flex:1;overflow:auto;width:100%;max-width:980px;margin:auto;padding:22px 28px}
+.line{min-width:0}
+.identity{display:flex;align-items:center;gap:10px;min-width:0}
+#name{font-size:16px;font-weight:600}
+#name,#host{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#host,.muted,.details,.metric span,#session,#note{color:var(--muted);font-size:13px}
+#caps{font-size:11px;color:#b3bed2;letter-spacing:.07em;text-align:right}
+svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;flex:none}
+.identity svg{color:var(--muted)}
+.card{margin:17px 0 0;background:var(--panel);border:1px solid var(--edge);border-radius:15px;padding:22px 24px}
+[data-field="status"]{font-size:12px;font-weight:650;color:var(--blue);display:flex;align-items:center;gap:9px;letter-spacing:.075em;text-transform:uppercase}
+[data-field="status"]:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 10%,transparent)}
+[data-field="status"][data-state="Idle"],[data-field="status"][data-state="Ready"]{color:var(--green)}
+[data-field="status"][data-state="Reconnecting"],#stop:hover,#error{color:var(--red)}
+[data-field="status"][data-state="Paused"],[data-field="status"][data-state="Stopped"]{color:var(--muted)}
+[data-field="percent"]{font-size:26px;font-weight:600;line-height:1;color:#84baff;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+h1{font-size:19px;line-height:1.35;font-weight:600;letter-spacing:-.025em;margin:12px 0 5px;overflow-wrap:anywhere}
+.details{gap:10px;flex-wrap:wrap}
+.track{margin:22px 0 10px;height:8px;background:#272e3c;border-radius:10px;overflow:hidden}
+[data-field="fill"]{height:100%;border-radius:inherit;background:linear-gradient(90deg,#206aff,#55a6ff);transition:width .25s linear}
+[data-field="fill"].wait{width:27%;animation:wait 1.5s ease-in-out infinite alternate}
+@keyframes wait{to{transform:translateX(270%)}}
+.steps{justify-content:space-between;color:#8b97ae;font-size:12px}
+.steps span{display:flex;align-items:center;gap:6px}
+.steps .past{color:var(--green)}
+.steps .past:before{content:"✓"}
+.steps .current{color:var(--blue);font-weight:600}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--edge);margin-top:20px;padding-top:16px}
+.metric{flex-direction:column;align-items:flex-start;gap:2px}
+.metric+.metric{border-left:1px solid var(--edge);padding-left:24px}
+.metric b{font-weight:600;font-size:19px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+#note:empty{display:none}[data-field="status"]{overflow-wrap:anywhere}
+#note{margin:12px 0 0;overflow-wrap:anywhere}
+footer{padding:17px 28px;border-top:1px solid var(--edge)}
+.actions{gap:10px}
+#session b{font-weight:600;color:var(--text)}
+#session{display:flex;gap:12px;align-items:center}
+#session span{white-space:nowrap}
+#session span+span{border-left:1px solid #343a48;padding-left:12px}
+#setup{width:min(440px,100%);margin:auto}
+label{display:block;margin-top:16px;font-size:13px;color:var(--muted)}
+input{display:block;width:100%;margin-top:6px;border:1px solid #303644;background:var(--panel);padding:10px;border-radius:8px;color:white}
+#setup button{width:100%;margin-top:22px}
+@media(max-width:650px){header,main,footer{padding:16px 18px}.card{padding:18px}.metric+.metric{padding-left:12px}#session{gap:6px}#session span+span{padding-left:6px}button{padding:9px 10px}}
+.many .card{padding:16px 19px;margin-top:12px}
+.many .metrics{display:flex;gap:18px;margin:12px 0 0;padding-top:12px;flex-wrap:wrap}
+.many .metric{gap:6px;flex-direction:row;align-items:baseline}
+.many .metric+.metric{padding-left:14px}
+.many .metric b{font-size:14px}
+.many .track{margin-top:12px}
+.many h1{font-size:16px;margin-top:8px}
+.many .steps{display:none}
+.many [data-field="percent"]{font-size:19px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg class="logo" viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h6" stroke-width="2.6"/></svg>Reencode<span>Worker</span></div>
+  <button id="dashboard" hidden>Dashboard <svg viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14M10 5H5v14h14v-5"/></svg></button>
+</header>
+<main>
+  <form id="setup" hidden>
+    <h1>Connect a worker</h1>
+    <div class="muted">Enter your Reencode dashboard address.</div>
+    <label>Server address<input name="host" placeholder="192.168.1.10" required></label>
+    <div class="line">
+      <label>Port<input name="port" type="number" min="1" max="65535" value="8686" required></label>
+      <label>Worker name<input name="name" value="desktop" maxlength="60" required></label>
+    </div>
+    <button class="primary">Connect</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <div id="worker" hidden>
+    <div class="line">
+      <div class="identity"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></svg><span id="name"></span><span id="host"></span></div>
+      <span id="caps"></span>
+    </div>
+    <div id="workers"></div>
+    <template id="card"><section class="card">
+      <div class="line"><span data-field="status"></span><span data-field="percent"></span></div>
+      <h1 data-field="title"></h1>
+      <div class="details" data-field="info"></div>
+      <div data-field="activity">
+        <div class="track"><div data-field="fill"></div></div>
+        <div class="steps"><span>Download</span><span>Encode</span><span>Upload</span></div>
+        <div class="metrics">
+          <div class="metric"><span>Speed</span><b data-field="speed"></b></div>
+          <div class="metric"><span>Elapsed</span><b data-field="elapsed"></b></div>
+          <div class="metric"><span>Remaining</span><b data-field="eta"></b></div>
+        </div>
+      </div>
+    </section></template>
+    <p id="note"></p>
+  </div>
+</main>
+<footer hidden>
+  <div id="session"><span><b id="done"></b> completed</span><span><b id="failed"></b> failed</span></div>
+  <div class="actions">
+    <button id="stop"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>Stop</button>
+    <button id="toggle" class="primary"><svg viewBox="0 0 24 24"><path id="symbol" d="M8 5v14M16 5v14" stroke-width="3"/></svg><span id="action"></span></button>
+  </div>
+</footer>
+<script>
+const el=id=>document.getElementById(id)
+const put=(id,value)=>{if(el(id).textContent!==value)el(id).textContent=value}
+function display(s){
+  el('setup').hidden=!!s.name
+  el('worker').hidden=el('dashboard').hidden=document.querySelector('footer').hidden=!s.name
+  if(!s.name)return
+  for(const key of ['name','host','caps','done','failed'])put(key,String(s[key]))
+  const list=el('workers')
+  const slots=s.workers.length?s.workers:[{state:s.running?'Starting':'Stopped',title:s.running?'Preparing worker…':'Worker stopped',info:'',active:false}]
+  list.classList.toggle('many',slots.length>1)
+  while(list.children.length>slots.length)list.lastElementChild.remove()
+  slots.forEach((row,index)=>{
+    if(!list.children[index])list.append(el('card').content.cloneNode(true))
+    const card=list.children[index]
+    const field=key=>card.querySelector('[data-field="'+key+'"]')
+    const state=s.stopping?'Stopping…':row.state
+    const prefix=slots.length>1?row.name+'  /  ':''
+    field('status').textContent=prefix+state+(row.retiring?' · Finishing':'')
+    field('status').dataset.state=state
+    for(const key of ['title','info','speed','eta','elapsed'])field(key).textContent=row[key]||''
+    field('percent').textContent=row.percent==null?'':row.percent.toFixed(1)+'%'
+    field('activity').hidden=!row.active
+    field('fill').className=row.percent==null?'wait':''
+    field('fill').style.width=row.percent==null?'':Math.min(100,row.percent)+'%'
+    const stage=['Downloading','Encoding','Uploading','Verifying'].indexOf(row.state)
+    card.querySelectorAll('.steps span').forEach((item,i)=>item.className=i<stage?'past':i===stage?'current':'')
+  })
+  put('note',s.stopping?'Waiting for cleanup…':s.paused&&slots.some(r=>r.active)?'Pickups paused. Active jobs will finish.':s.note)
+  el('stop').disabled=!s.running||s.stopping
+  el('toggle').disabled=s.stopping
+  put('action',!s.running?'Start worker':s.paused?'Resume':'Pause pickups')
+  el('symbol').setAttribute('d',s.running&&!s.paused?'M8 5v14M16 5v14':'M6 4l13 8-13 8z')
+}
+window.addEventListener('pywebviewready',()=>{
+  const api=window.pywebview.api
+  el('setup').onsubmit=async e=>{
+    e.preventDefault()
+    put('error',await api.connect(Object.fromEntries(new FormData(e.target)))||'')
+  }
+  el('dashboard').onclick=()=>api.dashboard()
+  el('toggle').onclick=()=>api.toggle()
+  el('stop').onclick=()=>api.stop()
+  async function update(){
+    try{display(await api.snapshot())}finally{setTimeout(update,250)}
+  }
+  update()
+})
+</script>
+</body>
+</html>

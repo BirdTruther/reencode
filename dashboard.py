@@ -1214,6 +1214,61 @@ WORKER_LEASE_SECS = 600
 WORKER_STALL_SECS = 180
 
 
+# Desktop controls are session-scoped. The LAN worker endpoint reports state
+# and reads its target. Only a dashboard request can change that target.
+MAX_DESKTOP_WORKERS = 8
+DESKTOP_TIMEOUT = 20
+
+
+class DesktopRegistry:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.clients = {}
+
+    def _expire(self):
+        now = time.monotonic()
+        for key, client in list(self.clients.items()):
+            if now - client["seen"] > DESKTOP_TIMEOUT:
+                del self.clients[key]
+
+    def report(self, data):
+        key, name = data.get("id"), data.get("name")
+        count = data.get("running")
+        if (not isinstance(key, str) or not re.fullmatch("[a-f0-9]{32}", key)
+                or not isinstance(name, str) or not 1 <= len(name) <= 60
+                or type(count) is not int or not 0 <= count <= MAX_DESKTOP_WORKERS):
+            return 400, {"error": "Invalid desktop report"}
+        with self.lock:
+            self._expire()
+            if not count:
+                self.clients.pop(key, None)
+                return 200, {"target": 0}
+            for other, client in self.clients.items():
+                if key != other and client["name"] == name:
+                    return 409, {"error": "A desktop with this name is already connected"}
+            client = self.clients.setdefault(key, {"id": key, "name": name, "target": 1})
+            client.update(running=count, paused=data.get("paused") is True, seen=time.monotonic())
+            return 200, {"target": client["target"]}
+
+    def set_target(self, data):
+        key, count = data.get("id"), data.get("count")
+        if (not isinstance(key, str) or type(count) is not int
+                or not 1 <= count <= MAX_DESKTOP_WORKERS):
+            return 400, {"error": f"Choose 1 to {MAX_DESKTOP_WORKERS} workers"}
+        with self.lock:
+            self._expire()
+            if key not in self.clients:
+                return 409, {"error": "Desktop disconnected. Reopen the app to reconnect."}
+            self.clients[key]["target"] = count
+            return 200, {"target": count}
+
+    def status(self):
+        with self.lock:
+            self._expire()
+            return [{k: v for k, v in c.items() if k != "seen"} for c in self.clients.values()]
+
+
+
 class App:
     def __init__(self):
         self.password = ""
@@ -1224,6 +1279,7 @@ class App:
         self.library = Library(self)
         self.jobs = JobRunner(self)
         self.worker_lock = threading.Lock()
+        self.desktops = DesktopRegistry()
         self.workers_seen = {}
         self.worker_preparing = {}  # file path -> worker, while building its command
 
@@ -2073,7 +2129,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             return self._send(200, job)
         if self.command == "GET" and parts == ["api", "worker", "status"]:
-            return self._send(200, app.worker_status())
+            data = app.worker_status()
+            data.update(desktops=app.desktops.status(), max_workers=MAX_DESKTOP_WORKERS)
+            return self._send(200, data)
+        if self.command == "POST" and parts == ["api", "worker", "desktop"]:
+            data = self._json_body()
+            return self._send(*app.desktops.report(data if isinstance(data, dict) else {}))
         if self.command == "GET" and len(parts) == 4 and parts[:3] == ["api", "worker", "file"]:
             return self._worker_send_file(parts[3])
         if self.command == "POST" and len(parts) == 4 and parts[:2] == ["api", "worker"] \
@@ -2173,6 +2234,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.strip("/").split("/")
         app = self.app
 
+        if url.path == "/api/desktops/count":
+            return self._send(*app.desktops.set_target(data))
         if url.path == "/api/jobs":
             titles = data.get("paths") or [data.get("path")]
             dry = bool(data.get("dry_run"))

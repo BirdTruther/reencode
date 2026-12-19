@@ -6,3 +6,7 @@ reencode.conf
 __pycache__/
 # docker compose's settings/history/password volume
 config/
+worker/.venv/
+worker/worker_config.json
+worker/ffmpeg/
+worker/work/

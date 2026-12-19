@@ -38,6 +38,8 @@ CONFIG_PATH = os.path.join(HERE, "worker_config.json")
 WORK_DIR = os.path.join(HERE, "work")
 POLL_IDLE_SECS = 15
 HEARTBEAT_SECS = 60
+# Avoid flashing a console when ffmpeg is started by the windowed launcher.
+PROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.stdout is None else 0
 
 
 def enable_vt():
@@ -96,7 +98,7 @@ def bar(pct, width=24):
             + C.RESET)
 
 
-def load_config():
+def read_config():
     try:
         with open(CONFIG_PATH, encoding="utf-8") as f:
             cfg = json.load(f)
@@ -104,6 +106,18 @@ def load_config():
             return cfg
     except (OSError, ValueError):
         pass
+    return None
+
+
+def write_config(cfg):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def load_config():
+    cfg = read_config()
+    if cfg:
+        return cfg
     print("reencode worker setup")
     print("---------------------")
     host = input("reencode server IP (e.g. 192.168.1.10): ").strip()
@@ -112,8 +126,7 @@ def load_config():
     if not host:
         sys.exit("no host given, quitting")
     cfg = {"host": host, "port": int(port), "name": name}
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+    write_config(cfg)
     print(f"saved to {CONFIG_PATH}\n")
     return cfg
 
@@ -122,7 +135,7 @@ FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 LOCAL_FFMPEG = os.path.join(HERE, "ffmpeg", "ffmpeg.exe")
 
 
-def download_ffmpeg():
+def download_ffmpeg(report=None):
     """Download gyan.dev's Windows build and keep just ffmpeg.exe next to us."""
     os.makedirs(os.path.dirname(LOCAL_FFMPEG), exist_ok=True)
     zpath = LOCAL_FFMPEG + ".zip"
@@ -132,6 +145,8 @@ def download_ffmpeg():
     def progress(blocks, bsize, total):
         if total > 0:
             pct = min(100, blocks * bsize * 100 // total)
+            if report:
+                report(pct)
             if pct // 10 != last[0]:
                 last[0] = pct // 10
                 print(f"  {pct}%", flush=True)
@@ -148,13 +163,13 @@ def download_ffmpeg():
     print(f"saved {LOCAL_FFMPEG}\n")
 
 
-def check_ffmpeg():
+def check_ffmpeg(report=None):
     ff = shutil.which("ffmpeg")
     if ff:
         return ff, "PATH"
     if not os.path.isfile(LOCAL_FFMPEG):
         try:
-            download_ffmpeg()
+            download_ffmpeg(report)
         except (OSError, zipfile.BadZipFile) as e:
             sys.exit(f"ffmpeg download failed: {e}")
     return LOCAL_FFMPEG, "auto-downloaded"
@@ -165,9 +180,9 @@ def detect_caps(ff):
     caps = []
     try:
         enc = subprocess.run([ff, "-hide_banner", "-encoders"],
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, text=True, timeout=30, creationflags=PROCESS_FLAGS).stdout
         dec = subprocess.run([ff, "-hide_banner", "-decoders"],
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, text=True, timeout=30, creationflags=PROCESS_FLAGS).stdout
     except (OSError, subprocess.TimeoutExpired):
         return "software"
     if re.search(r"\bhevc_nvenc\b", enc):
@@ -210,6 +225,28 @@ class StatusLine:
         elif time.time() - self._last_print > 15:
             self._last_print = time.time()
             print(text, flush=True)
+
+    def stage(self, label, message):
+        print(message)
+
+    def transfer(self, label, n, total, started):
+        icon = "📥" if label == "Downloading" else "📤"
+        self.show(xfer_text(icon, label, n, total, started))
+
+    def encoding(self, pct, speed, elapsed, eta):
+        spd = f"{speed:.1f}x" if speed else "--"
+        if pct is not None:
+            self.show(f"  🔨 Encoding {bar(pct)} {pct:5.1f}% · "
+                      f"{spd} · ETA {fmt_eta(eta)}")
+        else:
+            self.show(f"  🔨 Encoding {spd} · elapsed {fmt_eta(elapsed)} "
+                      f"(no duration info)")
+
+    def notice(self, message):
+        print(message)
+
+    def checkpoint(self):
+        pass  # The CLI receives Ctrl+C directly.
 
     def end(self):
         if self._tty:
@@ -458,11 +495,10 @@ def run_job(ff, srv, job, st, session, caps):
     threading.Thread(target=beat, daemon=True).start()
     proc = None
     try:
-        print(f"  📥 downloading…")
+        st.stage("Downloading", "  📥 downloading…")
         t0 = time.time()
         srv.download(jid, src, total=job["size"],
-                     on_progress=lambda n, t: st.show(
-                         xfer_text("📥", "Downloading", n, t, t0)))
+                     on_progress=lambda n, t: st.transfer("Downloading", n, t, t0))
         st.end()
         print(f"  ✅ downloaded in {fmt_eta(time.time() - t0)}")
         if gone.is_set():
@@ -475,16 +511,17 @@ def run_job(ff, srv, job, st, session, caps):
         # frame=/time=/speed= progress lines we parse below. stderr is
         # piped (never shown), so it can't spam the console.
 
-        print(f"  🔨 encoding…")
+        st.stage("Encoding", "  🔨 encoding…")
         t0 = time.time()
         tail = []
         last_show = 0
         proc = subprocess.Popen(argv, stderr=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, text=True,
-                                errors="replace", bufsize=1)
+                                errors="replace", bufsize=1, creationflags=PROCESS_FLAGS)
         # readline (not `for line in`) avoids pipe readahead buffering so
         # the bar updates smoothly instead of in bursts.
         for line in iter(proc.stderr.readline, ""):
+            st.checkpoint()
             if gone.is_set():
                 proc.terminate()
                 try:
@@ -506,17 +543,10 @@ def run_job(ff, srv, job, st, session, caps):
                 continue  # throttle: the bar doesn't need 60fps
             last_show = now
             el = now - t0
-            if pct is not None:
-                eta = el * (100 - pct) / pct if pct > 0.5 else None
-                spd = f"{speed:.1f}x" if speed else "--"
-                st.show(f"  🔨 Encoding {bar(pct)} {pct:5.1f}% · "
-                        f"{spd} · ETA {fmt_eta(eta)}")
-            else:
-                # No duration from the server: show what we know.
-                spd = f"{speed:.1f}x · " if speed else ""
-                st.show(f"  🔨 Encoding {spd}elapsed {fmt_eta(el)} "
-                        f"(no duration info)")
+            eta = el * (100 - pct) / pct if pct is not None and pct > 0.5 else None
+            st.encoding(pct, speed, el, eta)
         rc = proc.wait()
+        st.checkpoint()
         proc = None
         st.end()
         if gone.is_set():
@@ -525,31 +555,32 @@ def run_job(ff, srv, job, st, session, caps):
             err = "".join(tail[-8:]).strip() or f"ffmpeg exited {rc}"
             last = err.splitlines()[-1] if err else str(rc)
             print(f"  ❌ ffmpeg choked on this file.")
-            print(f"     its last words: {last[:160]}")
+            st.notice(f"FFmpeg: {last[:160]}")
             print(f"     telling the server — the file stays queued for another try.")
             srv.fail(jid, err[-2000:], token)
             session["failed"] += 1
             return False
 
         print(f"  ✅ encoded in {fmt_eta(time.time() - t0)}")
-        print(f"  📤 uploading {fmt_mb(os.path.getsize(dst))} back to the server…")
+        st.stage("Uploading", f"  📤 uploading {fmt_mb(os.path.getsize(dst))} back to the server…")
         res = None
         for attempt in (1, 2, 3):
+            st.checkpoint()
             t0 = time.time()
             try:
                 res = srv.upload(jid, dst, token,
-                                 on_progress=lambda n, t: st.show(
-                                     xfer_text("📤", "Uploading", n, t, t0)))
+                                 on_progress=lambda n, t: st.transfer("Uploading", n, t, t0))
                 break
             except UploadError as e:
                 st.end()
-                print(f"  ⚠️ upload problem: {e}")
+                st.checkpoint()
+                st.notice(f"Upload failed: {e}")
                 if not e.retry or attempt == 3:
                     print(f"     giving up on this one — telling the server.")
                     srv.fail(jid, f"upload: {e}", token)
                     session["failed"] += 1
                     return False
-                print(f"     trying again ({attempt + 1}/3)…")
+                st.notice(f"Retrying upload ({attempt + 1}/3)…")
                 time.sleep(3)
         st.end()
         if res.get("ok"):
@@ -557,11 +588,11 @@ def run_job(ff, srv, job, st, session, caps):
             print(f"  🎉 done! the server is placing it now.")
             print(f"     session: ✅ {session['done']} done · ❌ {session['failed']} failed")
             return True
-        print(f"  ⚠️ the server didn't take it: {res.get('error') or 'unknown reason'}")
+        st.notice(f"Server rejected upload: {res.get('error') or 'unknown reason'}")
         print(f"     the file stays queued — nothing lost.")
         session["failed"] += 1
         return False
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Exception):
         st.end()
         if proc and proc.poll() is None:
             print(f"\n  🛑 stopping ffmpeg…")
@@ -570,6 +601,7 @@ def run_job(ff, srv, job, st, session, caps):
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
         raise
     finally:
         stop.set()
