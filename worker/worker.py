@@ -139,7 +139,8 @@ def download_ffmpeg(report=None):
     """Download gyan.dev's Windows build and keep just ffmpeg.exe next to us."""
     os.makedirs(os.path.dirname(LOCAL_FFMPEG), exist_ok=True)
     zpath = LOCAL_FFMPEG + ".zip"
-    print("ffmpeg not found -- downloading it (~100 MB, one time)...", flush=True)
+    if report is None:
+        print("ffmpeg not found -- downloading it (~100 MB, one time)...", flush=True)
     last = [-1]
 
     def progress(blocks, bsize, total):
@@ -147,7 +148,7 @@ def download_ffmpeg(report=None):
             pct = min(100, blocks * bsize * 100 // total)
             if report:
                 report(pct)
-            if pct // 10 != last[0]:
+            elif pct // 10 != last[0]:
                 last[0] = pct // 10
                 print(f"  {pct}%", flush=True)
 
@@ -160,7 +161,8 @@ def download_ffmpeg(report=None):
         with z.open(member) as src, open(LOCAL_FFMPEG, "wb") as dst:
             shutil.copyfileobj(src, dst)
     os.unlink(zpath)
-    print(f"saved {LOCAL_FFMPEG}\n")
+    if report is None:
+        print(f"saved {LOCAL_FFMPEG}\n")
 
 
 def check_ffmpeg(report=None):
@@ -458,9 +460,14 @@ def parse_progress(line, duration):
     return pct, speed
 
 
-def run_job(ff, srv, job, st, session, caps):
+def run_job(ff, srv, job, st, session, caps, *, log=None):
     """Run one claimed job. Returns True (done), False (failed), or
     "gone" (the server cancelled it mid-job)."""
+    # pythonw can expose a legacy codepage via WebView. Desktop events
+    # already carry progress and errors, so only the CLI opts into printing.
+    if log is None:
+        log = lambda message: None
+
     jid = job["job_id"]
     token = job["claim_token"]
     name = job["filename"]
@@ -469,15 +476,15 @@ def run_job(ff, srv, job, st, session, caps):
     src = os.path.join(WORK_DIR, f"{jid}_in.mkv")
     dst = os.path.join(WORK_DIR, f"{jid}_out.mkv")
 
-    print(f"\n  {C.DIM}{'━' * 52}{C.RESET}")
-    print(f"  🎯 {C.BOLD}{name}{C.RESET}")
+    log(f"\n  {C.DIM}{'━' * 52}{C.RESET}")
+    log(f"  🎯 {C.BOLD}{name}{C.RESET}")
     dur = job.get("duration")
     try:
         dur_s = f"  ·  {fmt_eta(float(dur))} long" if dur else ""
     except (TypeError, ValueError):
         dur_s = ""
     engine = "GPU" if "nvenc" in caps else "CPU"
-    print(f"  {C.DIM}{fmt_mb(job['size'])}  →  {job['out_w']}x{job['out_h']} HEVC"
+    log(f"  {C.DIM}{fmt_mb(job['size'])}  →  {job['out_w']}x{job['out_h']} HEVC"
           f"{dur_s}  ·  encoding on {engine}{C.RESET}")
 
     stop = threading.Event()
@@ -500,7 +507,7 @@ def run_job(ff, srv, job, st, session, caps):
         srv.download(jid, src, total=job["size"],
                      on_progress=lambda n, t: st.transfer("Downloading", n, t, t0))
         st.end()
-        print(f"  ✅ downloaded in {fmt_eta(time.time() - t0)}")
+        log(f"  ✅ downloaded in {fmt_eta(time.time() - t0)}")
         if gone.is_set():
             return "gone"
 
@@ -554,14 +561,14 @@ def run_job(ff, srv, job, st, session, caps):
         if rc != 0:
             err = "".join(tail[-8:]).strip() or f"ffmpeg exited {rc}"
             last = err.splitlines()[-1] if err else str(rc)
-            print(f"  ❌ ffmpeg choked on this file.")
+            log(f"  ❌ ffmpeg choked on this file.")
             st.notice(f"FFmpeg: {last[:160]}")
-            print(f"     telling the server — the file stays queued for another try.")
+            log(f"     telling the server — the file stays queued for another try.")
             srv.fail(jid, err[-2000:], token)
             session["failed"] += 1
             return False
 
-        print(f"  ✅ encoded in {fmt_eta(time.time() - t0)}")
+        log(f"  ✅ encoded in {fmt_eta(time.time() - t0)}")
         st.stage("Uploading", f"  📤 uploading {fmt_mb(os.path.getsize(dst))} back to the server…")
         res = None
         for attempt in (1, 2, 3):
@@ -576,7 +583,7 @@ def run_job(ff, srv, job, st, session, caps):
                 st.checkpoint()
                 st.notice(f"Upload failed: {e}")
                 if not e.retry or attempt == 3:
-                    print(f"     giving up on this one — telling the server.")
+                    log(f"     giving up on this one — telling the server.")
                     srv.fail(jid, f"upload: {e}", token)
                     session["failed"] += 1
                     return False
@@ -585,17 +592,17 @@ def run_job(ff, srv, job, st, session, caps):
         st.end()
         if res.get("ok"):
             session["done"] += 1
-            print(f"  🎉 done! the server is placing it now.")
-            print(f"     session: ✅ {session['done']} done · ❌ {session['failed']} failed")
+            log(f"  🎉 done! the server is placing it now.")
+            log(f"     session: ✅ {session['done']} done · ❌ {session['failed']} failed")
             return True
         st.notice(f"Server rejected upload: {res.get('error') or 'unknown reason'}")
-        print(f"     the file stays queued — nothing lost.")
+        log(f"     the file stays queued — nothing lost.")
         session["failed"] += 1
         return False
     except (KeyboardInterrupt, Exception):
         st.end()
         if proc and proc.poll() is None:
-            print(f"\n  🛑 stopping ffmpeg…")
+            log(f"\n  🛑 stopping ffmpeg…")
             proc.terminate()
             try:
                 proc.wait(timeout=10)
@@ -613,6 +620,10 @@ def run_job(ff, srv, job, st, session, caps):
 
 
 def main():
+    # Redirected CLI output can have a legacy encoding on Windows too.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     cfg = load_config()
     ff, ff_src = check_ffmpeg()
     caps = detect_caps(ff)
@@ -647,7 +658,7 @@ def main():
             current["jid"] = job["job_id"]
             current["token"] = job["claim_token"]
             try:
-                outcome = run_job(ff, srv, job, st, session, caps)
+                outcome = run_job(ff, srv, job, st, session, caps, log=print)
                 current.clear()
             except KeyboardInterrupt:
                 raise  # current stays set: the handler below releases it

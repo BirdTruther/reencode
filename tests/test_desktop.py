@@ -1,5 +1,7 @@
 """Desktop worker tests. No GUI, network downloads or real media required."""
+import io
 import json
+import tempfile
 import runpy
 import sys
 import threading
@@ -16,10 +18,40 @@ sys.path.insert(0, str(ROOT / "worker"))
 import dashboard
 import worker
 
-Desktop = runpy.run_path(str(ROOT / "worker" / "Reencode.pyw"))["Desktop"]
+desktop_module = runpy.run_path(str(ROOT / "worker" / "Reencode.pyw"))
+Desktop = desktop_module["Desktop"]
+DesktopSession = desktop_module["DesktopSession"]
 
 
 class DesktopTests(unittest.TestCase):
+    def test_desktop_job_with_windows_legacy_stdout(self):
+        # WebView can supply a strict cp1252 stream even under pythonw.exe.
+        # Run the actual job path including progress, with only I/O mocked.
+        session = DesktopSession({})
+        job = dict(job_id="file1", claim_token="sample", filename="雪.mkv",
+                   size=100, out_w=1280, out_h=720, duration=10,
+                   argv=["ffmpeg", "__INPUT__", "__OUTPUT__"])
+        proc = SimpleNamespace(stderr=io.StringIO("time=00:00:05.00 speed=2x\n"),
+                               wait=lambda: 0)
+
+        def upload(jid, path, token, on_progress):
+            on_progress(50, 50)
+            return {"ok": True}
+
+        server = SimpleNamespace(download=lambda jid, dest, total, on_progress:
+                                 on_progress(total, total), upload=upload)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(worker, "WORK_DIR", tmp), \
+                patch.object(worker.subprocess, "Popen", return_value=proc), \
+                io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as output, \
+                patch.object(sys, "stdout", output):
+            (Path(tmp) / "file1_out.mkv").write_bytes(b"x" * 50)
+            self.assertTrue(worker.run_job("ffmpeg", server, job, session,
+                                           session.totals, "nvenc"))
+            self.assertEqual(output.tell(), 0)
+            self.assertEqual(session.totals, {"done": 1, "failed": 0})
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_session_limits_and_timeout(self):
         registry = dashboard.DesktopRegistry()
         key = "a" * 32
