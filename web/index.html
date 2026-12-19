@@ -409,6 +409,7 @@ table.lib th.num { text-align: right; }
 }
 @media (max-width: 760px) {
   .desktop-count label { width: 100%; justify-content: space-between; }
+  #retryFailed { width: 100%; min-height: 38px; }
   #workerCount, .wk-top .wk-meta { margin-left: 0; width: 100%; }
   #workerJobs li, #workerFails li { grid-template-columns: minmax(0,1fr) auto; gap: 6px 12px; }
   #workerJobs li > :first-child, #workerFails li > div { grid-column: 1 / -1; }
@@ -507,7 +508,10 @@ table.lib th.num { text-align: right; }
 
   <div data-page="workers" hidden>
     <section id="workerCard">
-      <div class="section-heading"><h2>Workers</h2><span class="muted" id="workerCount"></span></div>
+      <div class="section-heading"><h2>Workers</h2><span class="muted" id="workerCount"></span>
+        <button type="button" class="btn primary" id="retryFailed" disabled
+                title="Reset failed attempts for files still in the queue">Retry All Failed</button>
+      </div>
       <div id="desktops"></div>
       <div id="workerList"><div class="empty-state">Loading workers…</div></div>
       <details id="workerFailWrap" hidden>
@@ -818,6 +822,7 @@ async function refresh() {
       W = null;
       if (S) renderBanners();
       renderDesktops([]);
+      updateRetryButton(0);
       $("#workerCount").textContent = "";
       $("#workerList").innerHTML = '<div class="empty-state">Worker status unavailable. Retrying…</div>';
       $("#workerFailWrap").hidden = $("#workerRecentWrap").hidden = true;
@@ -834,7 +839,8 @@ const WORKER_IDLE = {
 };
 const FAIL_OUTCOME = {
   waiting: ["b-failed", "Still failing", "Will be tried again"],
-  parked: ["b-failed", "Gave up", "Workers stopped after 3 failed tries. The local runner takes it instead"],
+  parked: ["b-failed", "Parked", "Three failures. Retry All Failed makes the file available to workers again."],
+  reset: ["b-na", "Retry requested", "Previous attempt kept for reference. The retry limit was reset."],
   retrying: ["b-run", "Retrying", "A worker is trying this file again"],
   fixed: ["b-na", "Retried OK", "A later attempt finished this file"],
   not_queued: ["b-na", "Not queued", "This title is no longer queued, so nothing will retry it"],
@@ -872,9 +878,34 @@ $("#desktops").addEventListener("change", async e => {
   await refresh();
 });
 
+let retryInFlight = false;
+function updateRetryButton(count) {
+  const button = $("#retryFailed");
+  button.disabled = retryInFlight || !count;
+  button.textContent = retryInFlight ? "Retrying…" : "Retry All Failed" + (count ? ` (${count})` : "");
+}
+$("#retryFailed").addEventListener("click", async () => {
+  if (retryInFlight || !W?.retryable) return;
+  retryInFlight = true;
+  updateRetryButton(0);
+  try {
+    const result = await api("/api/workers/retry-failed", {});
+    toast(result.retried
+      ? `Retry enabled for ${plural(result.retried, "file")}.${result.paused ? " Queue is paused." : ""}`
+      : "No failed files are still eligible.");
+    await refresh();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    retryInFlight = false;
+    updateRetryButton(W?.retryable);
+  }
+});
+
 function renderWorkers(w) {
   if (!Array.isArray(w.workers)) throw new Error("Missing worker data");
   W = w;
+  updateRetryButton(w.retryable);
   renderDesktops(w.desktops || [], w.max_workers);
   if (S) renderBanners();
   $("#workerCount").innerHTML =
@@ -915,7 +946,7 @@ function renderWorkers(w) {
     return `<li><span class="badge ${cls}" title="${esc(hint)}">${esc(label)}</span>
       <div style="min-width:0"><div class="hn" title="${esc(f.filename)}">${esc(f.filename)}</div>
         <div class="hs">${esc([f.title, f.worker, f.attempts ? `attempt ${f.attempts}` : ""].filter(Boolean).join(" · "))}</div>
-        <div class="wk-why ${f.outcome === "fixed" || f.outcome === "not_queued" ? "old" : ""}">${esc(f.error || "No reason recorded")}</div></div>
+        <div class="wk-why ${["fixed", "not_queued", "reset"].includes(f.outcome) ? "old" : ""}">${esc(f.error || "No reason recorded")}</div></div>
       <span class="ht">${f.claimed_at ? esc(ago(f.claimed_at)) : ""}</span></li>`;
   }).join("");
   const recent = (w.recent || []).filter(j => j.status !== "failed");

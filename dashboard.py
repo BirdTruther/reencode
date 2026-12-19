@@ -1357,6 +1357,36 @@ class App:
                     for f, (action, _why) in zip(t["files"], plan)
                     if action in ("encode", "makecopy")]
 
+    @staticmethod
+    def _worker_failure_counts(jobs):
+        return collections.Counter(j["file"] for j in jobs.values()
+                                   if j["status"] == "failed" and not j.get("retry_reset"))
+
+    def _worker_pending_files(self, qpaths, claimed, done):
+        return {full for path in qpaths
+                for _, _, full in (self._worker_actionable(path) or [])
+                if full not in claimed and full not in done}
+
+    def retry_failed_workers(self):
+        """Restore worker eligibility without changing queue order or deleting history."""
+        # Same lock order as local dispatch. Recheck the complete queue on click,
+        # including failures beyond the 50 most recent rows returned to the UI.
+        with self.worker_lock, self.jobs.lock:
+            jobs = self._load_worker_jobs()
+            failed = self._worker_failure_counts(jobs)
+            paths = {j.path for j in self.jobs.queue if not j.dry_run}
+            if self.jobs.current:
+                paths.discard(self.jobs.current.path)
+            done = {j["file"] for j in jobs.values() if j["status"] == "done"}
+            pending = self._worker_pending_files(paths, self._worker_claimed_files(jobs), done)
+            retry = pending.intersection(failed)
+            if retry:
+                for j in jobs.values():
+                    if j["status"] == "failed" and j["file"] in retry:
+                        j["retry_reset"] = True
+                self._save_worker_jobs(jobs)
+            return {"retried": len(retry), "paused": self.jobs.paused}
+
     def _worker_claimed_files(self, jobs):
         """Files nobody else may take. Caller holds worker_lock."""
         return {j["file"] for j in jobs.values() if j["status"] == "claimed"} \
@@ -1484,8 +1514,7 @@ class App:
             # A file that keeps failing (bad source, worker can't handle
             # it) must not be re-downloaded forever: park it after 3
             # failed attempts so someone can look at it.
-            failed_counts = collections.Counter(
-                j["file"] for j in jobs.values() if j["status"] == "failed")
+            failed_counts = self._worker_failure_counts(jobs)
             for qj in queue:
                 actionable = self._worker_actionable(qj.path)
                 if actionable is None:
@@ -1570,8 +1599,7 @@ class App:
                           if j["status"] == "done"}
             busy = {j["worker"] for j in wjobs.values()
                     if j["status"] == "claimed"}
-            failed_counts = collections.Counter(
-                j["file"] for j in wjobs.values() if j["status"] == "failed")
+            failed_counts = self._worker_failure_counts(wjobs)
             now = time.time()
             idle = [(n, w["caps"]) for n, w in self.workers_seen.items()
                     if now - w["last_seen"] < 45 and n not in busy]
@@ -1743,38 +1771,39 @@ class App:
             return "retrying"
         if j["title"] not in queued:
             return "not_queued"
+        if j.get("retry_reset"):
+            return "reset"
         return "parked" if failed_counts[j["file"]] >= 3 else "waiting"
 
     def worker_status(self):
         with self.worker_lock:
             jobs = self._load_worker_jobs()
+            claimed = self._worker_claimed_files(jobs)
             seen = {n: dict(w) for n, w in self.workers_seen.items()}
             idle_reasons = dict(getattr(self, "worker_idle", {}))
         now = time.time()
         # v1: pending counts actionable files in explicitly queued titles.
         with self.jobs.lock:
-            qpaths = [j.path for j in self.jobs.queue if not j.dry_run]
-        claimed = {j["file"] for j in jobs.values() if j["status"] == "claimed"}
+            qpaths = {j.path for j in self.jobs.queue if not j.dry_run}
+            if self.jobs.current:
+                qpaths.discard(self.jobs.current.path)
         done = {j["file"] for j in jobs.values() if j["status"] == "done"}
-        pending = 0
-        for p in qpaths:
-            act = self._worker_actionable(p) or []
-            pending += sum(1 for _f, _a, full in act
-                           if full not in claimed and full not in done)
+        pending = self._worker_pending_files(qpaths, claimed, done)
 
         active = self._worker_active(jobs, now)
         active_files = {j["file"] for j in active}
         active_ids = {j["id"] for j in active}
         queued = set(qpaths)
         failed_jobs = [j for j in jobs.values() if j["status"] == "failed"]
-        failed_counts = collections.Counter(j["file"] for j in failed_jobs)
+        failed_counts = self._worker_failure_counts(jobs)
+        outcomes = [self._worker_failure_outcome(j, done, active_files, failed_counts, queued)
+                    for j in failed_jobs]
         failures = [{"id": j["id"], "filename": j["filename"],
                      "title": os.path.basename(j["title"]), "worker": j["worker"],
                      "error": j.get("error", ""), "attempts": j.get("attempts"),
                      "claimed_at": j.get("claimed_at"),
-                     "outcome": self._worker_failure_outcome(
-                         j, done, active_files, failed_counts, queued)}
-                    for j in failed_jobs]
+                     "outcome": outcome}
+                    for j, outcome in zip(failed_jobs, outcomes)]
         open_outcomes = {"waiting", "parked"}
         # Newest first, but what's still a problem never falls off the list.
         failures.sort(key=lambda f: f["claimed_at"] or 0, reverse=True)
@@ -1809,18 +1838,20 @@ class App:
                           "progress": j.get("progress")} for j in current],
                 "done": sum(1 for j in mine if j["status"] == "done"),
                 "failed": sum(1 for j in mine if j["status"] == "failed"),
-                "failing": sum(1 for f in failures if f["worker"] == name
-                               and f["outcome"] in open_outcomes),
+                "failing": len({j["file"] for j, outcome in zip(failed_jobs, outcomes)
+                                if j["worker"] == name and outcome in open_outcomes}),
             })
 
         recent = sorted(jobs.values(), key=lambda j: j.get("claimed_at", 0), reverse=True)[:15]
         return {
             "workers": workers,
-            "pending": pending,
+            "pending": len(pending),
+            "retryable": len(pending.intersection(failed_counts)),
             "claimed": len(active),
             "done": sum(1 for j in jobs.values() if j["status"] == "done"),
             "failed": len(failed_jobs),
-            "failing": sum(1 for f in failures if f["outcome"] in open_outcomes),
+            "failing": len({j["file"] for j, f in zip(failed_jobs, outcomes)
+                            if f in open_outcomes}),
             "failures": failures[:50],
             "recent": [{"id": j["id"], "filename": j["filename"], "worker": j["worker"],
                         "action": j["action"], "status": j["status"],
@@ -2234,6 +2265,11 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.strip("/").split("/")
         app = self.app
 
+        if url.path == "/api/workers/retry-failed":
+            try:
+                return self._send(200, app.retry_failed_workers())
+            except OSError:
+                return self._send(500, {"error": "Could not save worker retry state"})
         if url.path == "/api/desktops/count":
             return self._send(*app.desktops.set_target(data))
         if url.path == "/api/jobs":

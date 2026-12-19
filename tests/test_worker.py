@@ -851,11 +851,66 @@ class WorkerDisplayTest(WorkerDisplayBase):
                                    "wait.mkv": "waiting", "park.mkv": "parked",
                                    "gone.mkv": "not_queued"})
         self.assertEqual(st["failed"], 7)
-        self.assertEqual(st["failing"], 4)  # wait + 3x park
+        self.assertEqual(st["failing"], 2)  # two distinct files across four attempts
         # what's still a problem sorts first
         self.assertEqual({f["outcome"] for f in st["failures"][:4]}, {"waiting", "parked"})
         reason = [f for f in st["failures"] if f["filename"] == "wait.mkv"][0]["error"]
         self.assertEqual(reason, "ffmpeg died")
+
+    def test_retry_all_failed_resets_only_eligible_files(self):
+        self.queue("Q")
+        self.queue("Preview")
+        self.app.jobs.queue[-1].dry_run = True
+        self.app.jobs.paused = True
+        for name in ("park", "done", "busy", "preparing", "skip"):
+            for _ in range(3):
+                self.add("w", "Q", name, status="failed", error="original")
+        self.add("w", "Q", "wait", status="failed")
+        self.add("w", "Q", "done", status="done")
+        self.add("w", "Q", "busy", lease_left=-1)
+        self.add("w", "Gone", "gone", status="failed")
+        self.add("w", "Preview", "dry", status="failed")
+        self.app.worker_preparing["/media/TV/Q/preparing"] = "other"
+        self.app._worker_actionable = lambda path: [
+            ({"name": n}, "encode", path + "/" + n)
+            for n in ("park", "done", "busy", "preparing", "wait", "gone", "dry")]
+        self.assertEqual(self.app.worker_status()["retryable"], 2)
+        self.assertEqual(self.app.retry_failed_workers(), {"retried": 2, "paused": True})
+        self.assertEqual(self.app.retry_failed_workers()["retried"], 0)
+        saved = self.app._load_worker_jobs()
+        self.assertEqual(len(saved), len(self.jobs))
+        for key, original in saved.items():
+            j = original.copy()
+            if j["filename"] in ("park", "wait"):
+                self.assertTrue(j.pop("retry_reset"))
+            self.assertEqual(j, self.jobs[key])
+        self.assertEqual(self.app.worker_status()["retryable"], 0)
+        self.assertEqual(self.app._worker_failure_counts(saved)["/media/TV/Q/park"], 0)
+        self.assertEqual(self.app._worker_failure_counts(saved)["/media/TV/Q/skip"], 3)
+        self.assertEqual(len(self.app.jobs.queue), 2)
+
+    def test_retry_beyond_display_limit_and_repark(self):
+        self.queue("Q")
+        for i in range(18):
+            for _ in range(3):
+                self.add("w", "Q", f"{i}.mkv", status="failed")
+        self.app._worker_actionable = lambda path: [
+            ({"name": f"{i}.mkv"}, "encode", f"{path}/{i}.mkv") for i in range(18)]
+        self.assertEqual(self.app.worker_status()["retryable"], 18)
+        self.assertEqual(self.app.retry_failed_workers()["retried"], 18)
+        status = self.app.worker_status()
+        self.assertEqual((status["failed"], status["failing"]), (54, 0))
+        self.assertTrue(all(j["outcome"] == "reset" for j in status["failures"]))
+        self.app._worker_actionable = lambda path: [
+            ({"name": "0.mkv", "size": 1}, "encode", path + "/0.mkv")]
+        self.app._worker_cmd = lambda *args: dict(argv=[], out_w=1, out_h=1, duration=1, newbase="out")
+        for _ in range(3):
+            job = self.app.worker_next("w", ["software"])
+            self.assertEqual(job["filename"], "0.mkv")
+            self.assertEqual(self.app.retry_failed_workers()["retried"], 0)
+            self.assertTrue(self.app.worker_fail(job["job_id"], "boom", job["claim_token"]))
+        self.assertIsNone(self.app.worker_next("w", ["software"]))
+        self.assertEqual(self.app.worker_status()["retryable"], 1)
 
     def test_old_failures_outlast_recent_cutoff(self):
         self.queue("Q")
